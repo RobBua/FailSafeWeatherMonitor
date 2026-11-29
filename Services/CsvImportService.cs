@@ -23,6 +23,10 @@ public class CsvImportService
     private int _stationIdx = 0, _timeIdx = 1, _tempIdx = 2, _humIdx = 3;
     private int _expectedFieldCount = 4;
 
+    // Avgränsare – auto-detekteras från rubrikraden (komma, semikolon eller tab)
+    private char _separator = ',';
+    private static readonly char[] CandidateSeparators = { ',', ';', '\t' };
+
     public CsvImportService(AppDbContext context)
     {
         _context = context;
@@ -57,7 +61,20 @@ public class CsvImportService
                 if (string.IsNullOrWhiteSpace(rawLine))
                     continue;
 
-                if (!TryParseLine(rawLine, out WeatherDataPoint? dataPoint) || dataPoint is null)
+                WeatherDataPoint? dataPoint;
+                bool parsedOk;
+                try
+                {
+                    parsedOk = TryParseLine(rawLine, out dataPoint);
+                }
+                catch (IndexOutOfRangeException)
+                {
+                    // Raden har för få fält för kolumnindexen – behandlas som korrupt rad
+                    parsedOk = false;
+                    dataPoint = null;
+                }
+
+                if (!parsedOk || dataPoint is null)
                 {
                     badLines.Add(rawLine); // Den RÅA raden loggas exakt som i filen
                     rejected++;
@@ -105,7 +122,13 @@ public class CsvImportService
     /// </summary>
     private void ReadHeader(string headerLine)
     {
-        var headers = headerLine.Split(',')
+        // Ta bort ev. UTF-8 BOM (vanligt i Excel-exporterade filer)
+        headerLine = headerLine.TrimStart('\uFEFF');
+
+        _separator = DetectSeparator(headerLine);
+        _stationIdx = 0; _timeIdx = 1; _tempIdx = 2; _humIdx = 3;
+
+        var headers = headerLine.Split(_separator)
             .Select(h => h.Trim().Trim('"').ToLowerInvariant())
             .ToArray();
 
@@ -126,16 +149,41 @@ public class CsvImportService
     }
 
     /// <summary>
+    /// Väljer den avgränsare (komma, semikolon, tab – i den ordningen) som ger flest fält
+    /// i rubrikraden. Vid lika antal vinner den som kommer först.
+    /// </summary>
+    private static char DetectSeparator(string headerLine)
+    {
+        char best = ',';
+        int bestCount = 1;
+        foreach (char candidate in CandidateSeparators)
+        {
+            int count = headerLine.Split(candidate).Length;
+            if (count > bestCount)
+            {
+                best = candidate;
+                bestCount = count;
+            }
+        }
+        return best;
+    }
+
+    /// <summary>
     /// Försöker tolka en rad defensivt med TryParse + rimlighetskontroller.
     /// </summary>
     private bool TryParseLine(string line, out WeatherDataPoint? dataPoint)
     {
         dataPoint = null;
 
-        var fields = line.Split(',');
+        var fields = line.Split(_separator);
 
         // Fel antal fält = saknade fält eller komma som decimaltecken (t.ex. "21,5")
         if (fields.Length != _expectedFieldCount)
+            return false;
+
+        // Extra skydd: alla kolumnindex måste finnas i raden
+        int maxIdx = Math.Max(Math.Max(_stationIdx, _timeIdx), Math.Max(_tempIdx, _humIdx));
+        if (maxIdx >= fields.Length)
             return false;
 
         // Station
