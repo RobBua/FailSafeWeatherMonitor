@@ -1,0 +1,8 @@
+# Byggfiler
+bin/
+obj/
+.vs/
+*.user
+*.suo
+
+# OBS: appsettings.json checkas MEDVETET in (undantag för lärarens granskning)
